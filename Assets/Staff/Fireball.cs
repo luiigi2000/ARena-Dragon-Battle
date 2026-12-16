@@ -121,10 +121,10 @@ public class Fireball : MonoBehaviour
         flash.transform.position = point;
         flash.transform.localScale = Vector3.one * 2.5f;
 
-        Material material = SpellFx.MakeUnlit(new Color(1f, 0.6f, 0.15f, 0.8f));
+        Material material = SpellFx.GetUnlit(new Color(1f, 0.6f, 0.15f, 0.8f));
 
         if (material != null)
-            flash.GetComponent<Renderer>().material = material;
+            flash.GetComponent<Renderer>().sharedMaterial = material;
 
         Destroy(flash, 0.15f);
     }

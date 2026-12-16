@@ -17,14 +17,10 @@ public class StaffController : MonoBehaviour
     [Tooltip("Spells aim where this camera looks. Empty = the main camera.")]
     public Camera aimCamera;
 
-    [Tooltip("Where spells leave the staff. Empty = a simple placeholder staff is built in front of the camera.")]
+    [Tooltip("Where spells leave the staff. Empty = just in front of and below the camera.")]
     public Transform castPoint;
 
     public float maxAimDistance = 300f;
-
-    [Header("Placeholder staff (only used when Cast Point is empty)")]
-    public bool createPlaceholderStaff = true;
-    public Vector3 staffLocalPosition = new Vector3(0.38f, -0.95f, 0.75f);
 
     [Header("Input")]
     [Tooltip("Lets you throw a fireball with right mouse even while the shield spell is selected, " +
@@ -39,7 +35,7 @@ public class StaffController : MonoBehaviour
     private bool wasHeld;
     private bool suppressUntilRelease;
     private bool externalCastHeld;
-    private Renderer orbRenderer;
+    private FireballSpell quickFireball;
 
     private GUIStyle hudStyle;
 
@@ -72,10 +68,11 @@ public class StaffController : MonoBehaviour
 
         if (rightClickQuickFireball && mouse != null && mouse.rightButton.wasPressedThisFrame)
         {
-            FireballSpell quick = GetComponent<FireballSpell>();
+            if (quickFireball == null)
+                quickFireball = GetComponent<FireballSpell>();
 
-            if (quick != null)
-                quick.OnCastPressed();
+            if (quickFireball != null)
+                quickFireball.OnCastPressed();
         }
 
         bool held = externalCastHeld || (mouse != null && mouse.leftButton.isPressed);
@@ -144,9 +141,6 @@ public class StaffController : MonoBehaviour
         currentIndex = index;
         Current = spells[index];
         Current.OnEquipped();
-
-        if (orbRenderer != null && orbRenderer.material != null)
-            orbRenderer.material.color = Current.color;
     }
 
     /// <summary>For touch buttons or glasses controllers: tell the staff the cast button is down / up.</summary>
@@ -224,49 +218,6 @@ public class StaffController : MonoBehaviour
         }
 
         return toPoint.normalized;
-    }
-
-    // ---------------------------------------------------- placeholder staff
-
-    void BuildPlaceholderStaff()
-    {
-        Camera cam = AimCamera;
-
-        if (cam == null)
-            return;
-
-        GameObject root = new GameObject("Staff (placeholder)");
-        root.transform.SetParent(cam.transform, false);
-        root.transform.localPosition = staffLocalPosition;
-        root.transform.localRotation = Quaternion.Euler(15f, 0f, 0f);
-
-        GameObject shaft = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-        SpellFx.RemoveCollider(shaft);
-        shaft.name = "Shaft";
-        shaft.transform.SetParent(root.transform, false);
-        shaft.transform.localPosition = new Vector3(0f, 0.3f, 0f);
-        shaft.transform.localScale = new Vector3(0.035f, 0.5f, 0.035f);
-
-        Material wood = SpellFx.MakeUnlit(new Color(0.45f, 0.28f, 0.12f, 1f));
-
-        if (wood != null)
-            shaft.GetComponent<Renderer>().material = wood;
-
-        GameObject orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        SpellFx.RemoveCollider(orb);
-        orb.name = "Orb";
-        orb.transform.SetParent(root.transform, false);
-        orb.transform.localPosition = new Vector3(0f, 0.85f, 0f);
-        orb.transform.localScale = Vector3.one * 0.16f;
-
-        Material glow = SpellFx.MakeUnlit(Color.white);
-
-        orbRenderer = orb.GetComponent<Renderer>();
-
-        if (glow != null)
-            orbRenderer.material = glow;
-
-        castPoint = orb.transform;
     }
 
     // ------------------------------------------------------------------ hud

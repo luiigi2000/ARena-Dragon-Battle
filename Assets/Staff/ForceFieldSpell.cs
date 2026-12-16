@@ -11,6 +11,9 @@ public class ForceFieldSpell : Spell
     [Tooltip("Optional: a ForceFieldShield you set up yourself. Empty = one is created for you.")]
     public ForceFieldShield shield;
 
+    [Tooltip("Dome material (M_ShieldRim): a glowing rim that shows up on the see-through glasses.")]
+    public Material shieldMaterial;
+
     [Tooltip("Dome size in meters. Big enough to cover everyone standing together.")]
     public float radius = 3.5f;
 
@@ -86,6 +89,9 @@ public class ForceFieldSpell : Spell
             shield.regenPerSecond = regenPerSecond;
             shield.brokenLockSeconds = brokenLockSeconds;
             shield.ResetHealth();
+
+            if (shieldMaterial != null)
+                shield.SetMaterial(shieldMaterial);
         }
 
         if (shield.follow == null && staff != null && staff.AimCamera != null)

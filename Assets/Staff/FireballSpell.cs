@@ -34,13 +34,10 @@ public class FireballSpell : Spell
 
         nextFireTime = Time.time + cooldown;
 
-        Camera cam = Camera.main;
+        Camera cam = staff.AimCamera;
 
         if (cam == null)
-        {
-            Debug.LogError("FireballSpell: No camera tagged MainCamera!");
             return;
-        }
 
         Vector3 origin = staff.CastOrigin;
         Vector3 direction = cam.transform.forward;
@@ -72,10 +69,10 @@ public class FireballSpell : Spell
         go.transform.rotation = Quaternion.LookRotation(direction);
         go.transform.localScale = Vector3.one * placeholderSize;
 
-        Material material = SpellFx.MakeUnlit(new Color(1f, 0.7f, 0.2f, 1f));
+        Material material = SpellFx.GetUnlit(new Color(1f, 0.7f, 0.2f, 1f));
 
         if (material != null)
-            go.GetComponent<Renderer>().material = material;
+            go.GetComponent<Renderer>().sharedMaterial = material;
 
         TrailRenderer trail = go.AddComponent<TrailRenderer>();
         trail.time = 0.3f;
@@ -85,13 +82,7 @@ public class FireballSpell : Spell
         trail.endColor = new Color(1f, 0.2f, 0f, 0f);
 
         if (material != null)
-            trail.material = material;
-
-        Light glow = go.AddComponent<Light>();
-        glow.type = LightType.Point;
-        glow.color = new Color(1f, 0.55f, 0.2f, 1f);
-        glow.range = 8f;
-        glow.intensity = 3f;
+            trail.sharedMaterial = material;
 
         return go;
     }

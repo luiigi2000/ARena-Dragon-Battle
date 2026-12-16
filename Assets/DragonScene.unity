@@ -621,6 +621,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 139696, guid: eb58e8f2831a51f45a44a261e6710cdd, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1447438910}
+    - targetCorrespondingSourceObject: {fileID: 139696, guid: eb58e8f2831a51f45a44a261e6710cdd, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1447438920}
   m_SourcePrefab: {fileID: 100100000, guid: eb58e8f2831a51f45a44a261e6710cdd, type: 3}
 --- !u!1 &1447438909 stripped
 GameObject:
@@ -661,9 +664,8 @@ MonoBehaviour:
   fireAttackDuration: 3
   retreatDistance: 120
   fireAimTolerance: 15
-  fireTrigger: BreatheFire
-  flyStateName: 
-  fireStateName: 
+  flyStateName: Fly Forward
+  fireStateName: Fly Flame Attack
   deathStateName: Die
   animationBlendSeconds: 0.25
   team: {fileID: 0}
@@ -675,7 +677,19 @@ MonoBehaviour:
   onFireEnd:
     m_PersistentCalls:
       m_Calls: []
-  showDebug: 1
+--- !u!114 &1447438920
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1447438909}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e93aca3d899f480ba90847d9c1347e21, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FireBreathFx
+  additiveMaterial: {fileID: 2100000, guid: da321727e7c34e3381c653013bbf24ef, type: 2}
 --- !u!95 &1447438911 stripped
 Animator:
   m_CorrespondingSourceObject: {fileID: 9586004, guid: eb58e8f2831a51f45a44a261e6710cdd, type: 3}
@@ -973,7 +987,8 @@ MonoBehaviour:
   spellName: Force Field
   color: {r: 0.3, g: 0.75, b: 1, a: 1}
   shield: {fileID: 0}
-  radius: 100
+  shieldMaterial: {fileID: 2100000, guid: 9a1b3c5d7e9f4a2b8c6d4e2f0a8b6c4d, type: 2}
+  radius: 4
   shieldHealth: 100
   regenPerSecond: 15
   brokenLockSeconds: 6
@@ -1041,6 +1056,22 @@ MonoBehaviour:
   onDied:
     m_PersistentCalls:
       m_Calls: []
+--- !u!114 &1658385710
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 268411549}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b35775776c53dee4a9ec2703597ab829, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HandGestureSpellInput
+  staff: {fileID: 1658385702}
+  shieldSpell: {fileID: 1658385700}
+  pinchStartDistance: 0.025
+  pinchReleaseDistance: 0.045
 --- !u!1001 &1793176201
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -1132,6 +1163,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 8616685848737228372, guid: c5efc39a8aaf6e64ea40e9ad573e9b47, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1658385708}
+    - targetCorrespondingSourceObject: {fileID: 8616685848737228372, guid: c5efc39a8aaf6e64ea40e9ad573e9b47, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1658385710}
   m_SourcePrefab: {fileID: 100100000, guid: c5efc39a8aaf6e64ea40e9ad573e9b47, type: 3}
 --- !u!4 &1793176202 stripped
 Transform:

@@ -3,9 +3,10 @@ using UnityEngine;
 using UnityEngine.Events;
 
 /// <summary>
-/// A dome of protection around the team. The dragon's fire hits it instead of the team and wears
-/// it down; when its health runs out it breaks and can't be raised again for a few seconds.
-/// It has no collider, so anything fired from inside (fireballs) passes straight through.
+/// A big glowing barrier wall that appears in front of you while the shield is held up.
+/// It turns with your head so it stays between you and whatever you face. The dragon's fire hits
+/// it instead of the team and wears it down; when its health runs out it breaks and can't be
+/// raised again for a few seconds. It has no collider, so your own fireballs pass straight through.
 /// ForceFieldSpell raises and lowers it.
 /// </summary>
 public class ForceFieldShield : MonoBehaviour
@@ -13,8 +14,22 @@ public class ForceFieldShield : MonoBehaviour
     /// <summary>All shields in the scene (the dragon checks these to see if its fire is blocked).</summary>
     public static readonly List<ForceFieldShield> All = new List<ForceFieldShield>();
 
-    [Header("Size and strength")]
-    public float radius = 3.5f;
+    // Sized to fit inside the glasses' view (about 40 x 23 degrees) so you can see all four edges.
+    [Header("Barrier size")]
+    [Tooltip("How far in front of your eyes the wall stands (m).")]
+    public float wallDistance = 6.5f;
+    [Tooltip("Wall width (m).")]
+    public float wallWidth = 3.4f;
+    [Tooltip("Wall height (m). Most of it is below eye level so it covers your body too.")]
+    public float wallHeight = 3.3f;
+    [Tooltip("How much of the wall is above eye level (m).")]
+    public float wallAboveEyes = 1.3f;
+    [Tooltip("How fast the wall swings round to follow your head.")]
+    public float turnSpeed = 8f;
+
+    [HideInInspector] public float radius = 3.5f; // old dome size, kept so ForceFieldSpell still compiles
+
+    [Header("Strength")]
     public float maxHealth = 100f;
 
     [Header("Recovery")]
@@ -28,18 +43,15 @@ public class ForceFieldShield : MonoBehaviour
     public float brokenLockSeconds = 6f;
 
     [Header("Look")]
-    public Color color = new Color(0.3f, 0.75f, 1f, 0.16f);
-    public Color damagedColor = new Color(1f, 0.35f, 0.2f, 0.3f);
+    public Color wallColor = new Color(0.25f, 0.8f, 1f, 1f);         // bright cyan
+    public Color wallDamagedColor = new Color(1f, 0.35f, 0.15f, 1f); // bright orange-red
 
-    [Tooltip("Optional: your own dome material. Empty = a plain see-through blue one.")]
+    [Tooltip("Barrier material (M_ShieldRim). Empty = a plain one.")]
     public Material shieldMaterial;
 
     [Header("Position")]
-    [Tooltip("The dome stays centred on this (set automatically to the player's camera).")]
+    [Tooltip("The wall stands in front of this (set automatically to the player's camera).")]
     public Transform follow;
-
-    [Tooltip("Moves the dome centre up or down from the thing it follows.")]
-    public float verticalOffset = -0.6f;
 
     [Header("Events")]
     public UnityEvent onBroken = new UnityEvent();
@@ -60,11 +72,16 @@ public class ForceFieldShield : MonoBehaviour
     }
 
     private GameObject visual;
-    private Renderer visualRenderer;
-    private bool tintable;
+    private MeshRenderer visualRenderer;
+    private Mesh mesh;
+    private Material ownedMaterial;
+    private Texture2D wallTexture;
     private float brokenUntil;
     private float lastHitTime = -100f;
     private float flash;
+    private float lastBlockTime = -100f;
+    private float appear;
+    private Vector4 builtFor; // size the mesh was built for, so it rebuilds if you change it
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -93,6 +110,13 @@ public class ForceFieldShield : MonoBehaviour
             visual.SetActive(false);
     }
 
+    void OnDestroy()
+    {
+        if (ownedMaterial != null) Destroy(ownedMaterial);
+        if (wallTexture != null) Destroy(wallTexture);
+        if (mesh != null) Destroy(mesh);
+    }
+
     /// <summary>Call after changing maxHealth from code.</summary>
     public void ResetHealth()
     {
@@ -105,7 +129,12 @@ public class ForceFieldShield : MonoBehaviour
         if (IsBroken)
             return false;
 
-        IsUp = true;
+        if (!IsUp)
+        {
+            IsUp = true;
+            appear = 0f;
+            SnapToHead(); // appear straight in front, not swinging in from where it was last
+        }
 
         if (visual != null)
             visual.SetActive(true);
@@ -129,6 +158,7 @@ public class ForceFieldShield : MonoBehaviour
 
         Health -= amount;
         lastHitTime = Time.time;
+        lastBlockTime = Time.time;
         flash = 1f;
 
         if (Health <= 0f)
@@ -136,43 +166,53 @@ public class ForceFieldShield : MonoBehaviour
     }
 
     /// <summary>
-    /// Does the line from..to pass through the dome? distance is how far along it the dome is hit.
-    /// Fire that starts inside the dome is not blocked.
+    /// Is fire coming from 'from' blocked? It is whenever the wall is up and you are facing the
+    /// fire (within the wall's width plus some leeway), whatever height the dragon is at.
+    /// distance is how far the fire travels before it hits the wall.
     /// </summary>
     public bool Intercepts(Vector3 from, Vector3 to, out float distance)
     {
         distance = 0f;
+        Vector3 point;
+
+        if (!TryGetBlockPoint(from, out point))
+            return false;
+
+        distance = Vector3.Distance(from, point);
+        return true;
+    }
+
+    /// <summary>Where on the wall fire from 'from' hits it: on the wall, in line with the fire, at chest height.</summary>
+    public bool TryGetBlockPoint(Vector3 from, out Vector3 point)
+    {
+        point = Vector3.zero;
 
         if (!IsUp)
             return false;
 
-        Vector3 d = to - from;
-        float length = d.magnitude;
+        Vector3 local = transform.InverseTransformPoint(from);
+        if (local.x * local.x + local.z * local.z <= wallDistance * wallDistance)
+            return false; // already inside the wall
 
-        if (length < 0.0001f)
+        float angle = Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg;
+        if (Mathf.Abs(angle) > HalfArcDegrees + 12f)
             return false;
 
-        d /= length;
-
-        Vector3 f = from - transform.position;
-        float c = f.sqrMagnitude - radius * radius;
-
-        if (c <= 0f)
-            return false;
-
-        float b = Vector3.Dot(f, d);
-        float discriminant = b * b - c;
-
-        if (discriminant < 0f)
-            return false;
-
-        float t = -b - Mathf.Sqrt(discriminant);
-
-        if (t < 0f || t > length)
-            return false;
-
-        distance = t;
+        float clamped = Mathf.Clamp(angle, -HalfArcDegrees, HalfArcDegrees) * Mathf.Deg2Rad;
+        float y = wallAboveEyes - wallHeight * 0.4f;
+        point = transform.TransformPoint(new Vector3(Mathf.Sin(clamped) * wallDistance, y, Mathf.Cos(clamped) * wallDistance));
         return true;
+    }
+
+    /// <summary>True while the dragon's fire is hitting it.</summary>
+    public bool IsBlocking
+    {
+        get { return IsUp && Time.time - lastBlockTime < 0.15f; }
+    }
+
+    float HalfArcDegrees
+    {
+        get { return Mathf.Min(80f, wallWidth * 0.5f / Mathf.Max(0.1f, wallDistance) * Mathf.Rad2Deg); }
     }
 
     void Break()
@@ -188,9 +228,6 @@ public class ForceFieldShield : MonoBehaviour
 
     void Update()
     {
-        if (follow != null)
-            transform.position = follow.position + Vector3.up * verticalOffset;
-
         if (IsBroken)
         {
             if (Time.time >= brokenUntil)
@@ -206,49 +243,237 @@ public class ForceFieldShield : MonoBehaviour
         {
             Health = Mathf.Min(maxHealth, Health + regenPerSecond * Time.deltaTime);
         }
+    }
 
-        if (IsUp)
-            UpdateLook();
+    void LateUpdate()
+    {
+        if (!IsUp)
+            return;
+
+        // Stand at the eyes, facing where the head faces (level, so looking up or down doesn't tilt it).
+        Transform head = Head;
+        if (head != null)
+        {
+            transform.position = head.position;
+            Quaternion target = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+            transform.rotation = Quaternion.Slerp(transform.rotation, target, 1f - Mathf.Exp(-turnSpeed * Time.deltaTime));
+        }
+
+        if (builtFor != SizeKey)
+            BuildMesh();
+
+        UpdateLook();
+    }
+
+    Vector4 SizeKey
+    {
+        get { return new Vector4(wallDistance, wallWidth, wallHeight, wallAboveEyes); }
+    }
+
+    Transform Head
+    {
+        get
+        {
+            if (follow != null)
+                return follow;
+
+            Camera cam = Camera.main;
+            return cam != null ? cam.transform : null;
+        }
+    }
+
+    void SnapToHead()
+    {
+        Transform head = Head;
+        if (head != null)
+            transform.SetPositionAndRotation(head.position, Quaternion.Euler(0f, head.eulerAngles.y, 0f));
     }
 
     // ----------------------------------------------------------------- look
 
     void BuildVisual()
     {
-        visual = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        visual.name = "Shield Dome";
-        SpellFx.RemoveCollider(visual);
+        visual = new GameObject("Shield Barrier");
         visual.transform.SetParent(transform, false);
-
-        visualRenderer = visual.GetComponent<Renderer>();
-
-        Material material = shieldMaterial != null ? new Material(shieldMaterial) : SpellFx.MakeUnlit(color);
-
-        if (material != null)
-            visualRenderer.material = material;
-
-        tintable = visualRenderer.material != null &&
-                   (visualRenderer.material.HasProperty("_Color") || visualRenderer.material.HasProperty("_BaseColor"));
-
+        visual.AddComponent<MeshFilter>();
+        visualRenderer = visual.AddComponent<MeshRenderer>();
         visualRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         visualRenderer.receiveShadows = false;
 
+        wallTexture = MakeWallTexture();
+        BuildMesh();
+        ApplyMaterial();
         visual.SetActive(false);
+    }
+
+    // A curved panel round the eyes, wallDistance away.
+    void BuildMesh()
+    {
+        const int columns = 24;
+        float halfArc = HalfArcDegrees * Mathf.Deg2Rad;
+        float top = wallAboveEyes;
+        float bottom = wallAboveEyes - wallHeight;
+
+        var vertices = new Vector3[(columns + 1) * 2];
+        var uvs = new Vector2[vertices.Length];
+        var colors = new Color[vertices.Length];
+        var triangles = new int[columns * 6];
+
+        for (int i = 0; i <= columns; i++)
+        {
+            float u = i / (float)columns;
+            float angle = Mathf.Lerp(-halfArc, halfArc, u);
+            float x = Mathf.Sin(angle) * wallDistance;
+            float z = Mathf.Cos(angle) * wallDistance;
+
+            vertices[i * 2] = new Vector3(x, bottom, z);
+            vertices[i * 2 + 1] = new Vector3(x, top, z);
+            uvs[i * 2] = new Vector2(u, 0f);
+            uvs[i * 2 + 1] = new Vector2(u, 1f);
+            colors[i * 2] = colors[i * 2 + 1] = Color.white;
+        }
+
+        for (int i = 0; i < columns; i++)
+        {
+            int v = i * 2;
+            int t = i * 6;
+            triangles[t] = v; triangles[t + 1] = v + 1; triangles[t + 2] = v + 2;
+            triangles[t + 3] = v + 2; triangles[t + 4] = v + 1; triangles[t + 5] = v + 3;
+        }
+
+        if (mesh == null)
+        {
+            mesh = new Mesh { name = "Shield Barrier" };
+            visual.GetComponent<MeshFilter>().sharedMesh = mesh;
+        }
+
+        mesh.Clear();
+        mesh.vertices = vertices;
+        mesh.uv = uvs;
+        mesh.colors = colors;
+        mesh.triangles = triangles;
+        mesh.RecalculateBounds();
+
+        builtFor = SizeKey;
+    }
+
+    // A classic shield shape (flat top with rounded corners, sides curving in to a point at the
+    // bottom): bright border, grid lines, faint fill. Additive, so the alpha is the brightness.
+    static Texture2D MakeWallTexture()
+    {
+        const int w = 256, h = 256, cell = 32, line = 2;
+        const float border = 0.035f;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, true) { name = "Shield Barrier", wrapMode = TextureWrapMode.Clamp };
+        var pixels = new Color32[w * h];
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+                byte a = 0;
+
+                if (InsideShield(u, v, 0f))
+                {
+                    bool grid = x % cell < line || y % cell < line;
+                    a = !InsideShield(u, v, border) ? (byte)255 : grid ? (byte)140 : (byte)45;
+                }
+
+                pixels[y * w + x] = new Color32(255, 255, 255, a);
+            }
+        }
+
+        tex.SetPixels32(pixels);
+        tex.Apply(true, true);
+        return tex;
+    }
+
+    // u across 0..1, v up 0..1. inset shrinks the shape, for drawing the border.
+    static bool InsideShield(float u, float v, float inset)
+    {
+        float dx = Mathf.Abs(u - 0.5f);
+        float top = 1f - inset;
+        float shoulder = 0.5f; // below here the sides curve in to the point
+        float halfWidth;
+
+        if (v > top || v < inset * 2.5f)
+            return false;
+
+        if (v >= shoulder)
+        {
+            halfWidth = 0.5f - inset;
+
+            // Rounded top corners.
+            float r = 0.12f;
+            float cx = halfWidth - r, cy = top - r;
+            if (dx > cx && v > cy)
+                return (dx - cx) * (dx - cx) + (v - cy) * (v - cy) <= r * r;
+        }
+        else
+        {
+            float t = v / shoulder; // 0 at the point, 1 at the shoulder
+            halfWidth = 0.5f * Mathf.Sqrt(1f - (1f - t) * (1f - t)) - inset;
+        }
+
+        return dx <= halfWidth;
+    }
+
+    /// <summary>Use a different barrier material (ForceFieldSpell calls this right after creating the shield).</summary>
+    public void SetMaterial(Material material)
+    {
+        shieldMaterial = material;
+        ApplyMaterial();
+    }
+
+    void ApplyMaterial()
+    {
+        if (visualRenderer == null)
+            return;
+
+        bool useAsset = shieldMaterial != null && shieldMaterial.shader != null && shieldMaterial.shader.isSupported;
+        if (shieldMaterial != null && !useAsset)
+            Debug.LogWarning("[Shield] The barrier material's shader isn't supported here, so a plain one is used.", this);
+
+        Material material = useAsset ? new Material(shieldMaterial) : SpellFx.MakeUnlit(wallColor);
+        if (material == null)
+            return;
+
+        if (material.HasProperty("_BaseMap")) material.SetTexture("_BaseMap", wallTexture);
+        if (material.HasProperty("_MainTex")) material.SetTexture("_MainTex", wallTexture);
+        if (material.HasProperty("_Cull")) material.SetFloat("_Cull", 0f); // visible from both sides
+
+        if (ownedMaterial != null)
+            Destroy(ownedMaterial);
+
+        ownedMaterial = material;
+        visualRenderer.sharedMaterial = material;
     }
 
     void UpdateLook()
     {
-        visual.transform.localScale = Vector3.one * radius * 2f;
-
-        if (!tintable)
+        if (ownedMaterial == null)
             return;
 
+        appear = Mathf.MoveTowards(appear, 1f, Time.deltaTime / 0.15f);
         flash = Mathf.MoveTowards(flash, 0f, 4f * Time.deltaTime);
 
-        // Blue when healthy, shifting to red as it takes damage, with a flash on each hit and a gentle pulse.
-        Color c = Color.Lerp(damagedColor, color, Health01);
-        c.a = Mathf.Clamp01(c.a * (0.9f + 0.1f * Mathf.Sin(Time.time * 6f)) + flash * 0.3f);
+        // Cyan when healthy, shifting to orange-red as it takes damage, with a gentle pulse.
+        Color c = Color.Lerp(wallDamagedColor, wallColor, Health01);
+        c *= (0.85f + 0.15f * Mathf.Sin(Time.time * 6f)) * appear;
 
-        visualRenderer.material.color = c;
+        // While it's blocking fire: blazing white-hot, flickering fast, so you can see it working.
+        if (IsBlocking)
+        {
+            float flicker = 0.75f + 0.25f * Mathf.Sin(Time.time * 40f);
+            c = Color.Lerp(c, Color.white, 0.55f) * (2.2f * flicker);
+        }
+        else
+        {
+            c += Color.white * flash * 0.8f;
+        }
+        c.a = 1f;
+
+        if (ownedMaterial.HasProperty("_BaseColor")) ownedMaterial.SetColor("_BaseColor", c);
+        if (ownedMaterial.HasProperty("_Color")) ownedMaterial.SetColor("_Color", c);
     }
 }

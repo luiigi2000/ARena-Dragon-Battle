@@ -900,6 +900,10 @@ PrefabInstance:
       propertyPath: m_TagString
       value: Untagged
       objectReference: {fileID: 0}
+    - target: {fileID: 731944638670502273, guid: 5cf3e5df091c247eb88e8c112085bc2d, type: 3}
+      propertyPath: m_RequiresDepthTextureOption
+      value: 1
+      objectReference: {fileID: 0}
     - target: {fileID: 1792617904258431681, guid: 5cf3e5df091c247eb88e8c112085bc2d, type: 3}
       propertyPath: far clip plane
       value: 10000
@@ -1082,6 +1086,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HandGestureSpellInput
   staff: {fileID: 191123481}
+  shieldSpell: {fileID: 0}
   pinchStartDistance: 0.025
   pinchReleaseDistance: 0.045
 --- !u!1001 &203859524

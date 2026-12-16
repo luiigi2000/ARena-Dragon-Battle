@@ -1,45 +1,69 @@
 using UnityEngine;
 using UnityEngine.Events;
 
+/// <summary>
+/// Dragon boss. Circles out in front of the players, flies in, hovers and breathes fire at them,
+/// then flies away again. All distances are in meters, relative to the Player transform.
+/// </summary>
 public class DragonBossAI : MonoBehaviour
 {
     [Header("References")]
     public Animator animator;
+    [Tooltip("What the dragon attacks (the players' position).")]
     public Transform player;
+    [Tooltip("Optional: the spot the dragon comes from. Empty = the way the player faced at the start.")]
     public Transform approachOrigin;
+    [Tooltip("Optional: a head bone to turn toward the player while attacking.")]
     public Transform headAim;
     public float headAimSpeed = 180f;
     public Vector3 headAimOffset = Vector3.zero;
+    [Tooltip("Particle system at the dragon's mouth. Its position is where the fire starts.")]
     public ParticleSystem fireEffect;
 
+    // These settings were renamed on 2026-12-02 so old values saved in the scene (300 m away,
+    // 400 m/s) no longer override them.
+
+    [Header("Size")]
+    [Tooltip("Wingspan in meters. The dragon is scaled to this at start. 0 = keep the scale it has in the scene.")]
+    public float wingspan = 50f;
+
+    [Tooltip("The dragon's centre never comes closer to the player than this (meters). " +
+             "Raised automatically to half the wingspan + 15 m so the wingtips stay clear.")]
+    public float minDistanceFromPlayer = 35f;
+
     [Header("Flight")]
-    public float flightHeight = 25f;
-    public float flightSpeed = 12f;
-    public float patrolDistance = 80f;
-    public float patrolRadius = 30f;
-    public float acceleration = 20f;
-    public float turnSpeed = 120f;
+    public float cruiseHeight = 25f;
+    public float cruiseSpeed = 20f;
+    [Tooltip("How far out in front of the player the dragon circles between attacks.")]
+    public float circleDistance = 140f;
+    public float circleRadius = 40f;
+    public float acceleration = 12f;
+    public float turnRate = 50f;
 
     [Header("Attack")]
-    public float approachDistance = 100f;
-    public float swoopDistance = 45f;
-    public float attackHeight = 12f;
-    public float attackSpeed = 14f;
+    [Tooltip("Where the attack run starts, out in front of the player.")]
+    public float runStartDistance = 150f;
+    [Tooltip("How far from the player the dragon hovers to breathe fire. Never inside its personal space.")]
+    public float hoverDistance = 90f;
+    [Tooltip("How high above the player it hovers while breathing fire. Keep it low: looking up more than ~18 degrees opens the VITURE menu if it is enabled.")]
+    public float hoverHeight = 15f;
+    public float swoopSpeed = 20f;
     public float attackCooldown = 8f;
     public float firstAttackDelay = 3f;
     public float fireAttackDuration = 3f;
-    public float retreatDistance = 120f;
+    public float retreatTo = 140f;
     public float fireAimTolerance = 15f;
 
-    [Header("Animation")]
-    public string fireTrigger = "BreatheFire";
-    public string flyStateName = "";
-    public string fireStateName = "";
-    public string deathStateName = "";
+    [Header("Animation (exact Animator state names)")]
+    public string flyStateName = "Fly Forward";
+    public string fireStateName = "Fly Flame Attack";
+    public string deathStateName = "Die";
     public float animationBlendSeconds = 0.25f;
+    [Tooltip("Seconds from the start of the fire animation until the flames come out (the mouth opening).")]
+    public float fireWindupSeconds = 0.6f;
 
     [Header("Fire Damage")]
-    [Tooltip("Health that the fire damages. Leave empty to use (or create) a Damageable on the player.")]
+    [Tooltip("Health that the fire damages. Empty = use (or create) a Damageable on the player.")]
     public Damageable team;
     public float fireDamagePerSecond = 15f;
     public float shieldDamagePerSecond = 45f;
@@ -48,18 +72,7 @@ public class DragonBossAI : MonoBehaviour
     public UnityEvent onFireStart;
     public UnityEvent onFireEnd;
 
-    [Header("Debug")]
-    public bool showDebug = true;
-
-    private enum DragonState
-    {
-        Patrol,
-        Flank,
-        Approach,
-        Swoop,
-        Attack,
-        Retreat
-    }
+    private enum DragonState { Patrol, Flank, Approach, Swoop, Attack, Retreat }
 
     // Navigation tuning
     private const float HoverArrivalDistance = 2.5f;
@@ -84,7 +97,6 @@ public class DragonBossAI : MonoBehaviour
 
     private DragonState state = DragonState.Patrol;
 
-    // Movement
     private Vector3 homePosition;
     private Vector3 targetPosition;
     private Vector3 velocity;
@@ -92,32 +104,25 @@ public class DragonBossAI : MonoBehaviour
     private float pitch;
     private float speedNow;
 
-    // Approach direction (the side of the player the dragon attacks from)
     private Vector3 frontDir = Vector3.forward;
     private bool hasFrontDir;
 
-    // Timers
     private float nextAttackTime;
     private float attackTimer;
     private float stateStartTime;
     private float legStartTime;
     private float legTimeLimit = MaxLegSeconds;
 
-    // Fire
     private bool breathingFire;
-    private bool fireBlocked;
-    private float nextDamageLogTime;
-    private float nextIdleFireLogTime;
-    private ParticleSystem[] effects;
-    private int fireTriggerHash;
+    private bool flamesOn;
+    private float windupLeft;
+    private float mouthReach;
+    private float personalSpace;
 
-    // Health and death
     private Damageable health;
     private bool dead;
     private float fallSpeed;
     private float groundY;
-
-    private GUIStyle debugStyle;
 
     // ---------------------------------------------------------
     // LIFECYCLE
@@ -131,60 +136,31 @@ public class DragonBossAI : MonoBehaviour
         if (animator != null)
         {
             animator.applyRootMotion = false;
-
-            if (string.IsNullOrEmpty(flyStateName))
-            {
-                Debug.LogWarning(
-                    "[Dragon] Fly State Name is empty, so the Animator's default state plays while flying. " +
-                    "If that is your attack animation, enter the exact name of your flying state in Fly State Name.",
-                    this
-                );
-            }
+            CheckStateExists(flyStateName);
+            CheckStateExists(fireStateName);
+            CheckStateExists(deathStateName);
         }
 
-        Rigidbody body = GetComponent<Rigidbody>();
-
-        if (body != null && !body.isKinematic)
-        {
-            Debug.LogWarning(
-                "[Dragon] Moves the transform directly. Set the Rigidbody to Is Kinematic or remove it.",
-                this
-            );
-        }
-
-        fireTriggerHash = Animator.StringToHash(fireTrigger);
-
+        ApplyWingspan();
         SetUpHealth();
 
-        if (player == null)
-        {
-            Debug.LogError("[Dragon] Player is not assigned, so the dragon will not attack.", this);
-        }
-        else
-        {
+        if (player != null)
             EnsureTeamHealth();
-            LogSetupProblems();
+        else
+            Debug.LogError("[Dragon] Player is not assigned, so the dragon will not attack.", this);
 
-            if (showDebug && team != null)
-            {
-                Debug.Log(
-                    "[Dragon] Fire will damage '" + team.label + "' on object '" +
-                    team.gameObject.name + "' (Health " + team.Health +
-                    ", fireDamagePerSecond " + fireDamagePerSecond + ").",
-                    team
-                );
-            }
-        }
+        // The mouth doesn't move relative to the body, so work its reach out once.
+        mouthReach = ComputeMouthReach();
+
+        // Keep a big dragon well clear of the players: at least one wingspan plus a margin.
+        personalSpace = Mathf.Max(minDistanceFromPlayer, wingspan * 0.5f + 15f);
 
         homePosition = transform.position;
         heading = transform.eulerAngles.y;
         nextAttackTime = Time.time + firstAttackDelay;
 
-        effects = GetComponentsInChildren<ParticleSystem>(true);
-        LogFireEffectReport();
-
         SetFire(false);
-        PlayFlyAnimation();
+        PlayState(flyStateName);
 
         UpdateFrontDirection();
         PickNewPatrolTarget();
@@ -218,101 +194,6 @@ public class DragonBossAI : MonoBehaviour
             case DragonState.Attack:   UpdateAttack();   break;
             case DragonState.Retreat:  UpdateRetreat();  break;
         }
-
-        WarnIfFireWithoutDamage();
-    }
-
-    // Catches the case where the fire effect is visibly playing but the dragon's
-    // own fire attack (the only place damage is applied) never started.
-    void WarnIfFireWithoutDamage()
-    {
-        if (!showDebug || breathingFire || Time.time < nextIdleFireLogTime)
-            return;
-
-        string emitting = EmittingEffectNames();
-
-        if (emitting.Length == 0)
-            return;
-
-        nextIdleFireLogTime = Time.time + 2f;
-
-        Debug.LogWarning(
-            "[Dragon] Particle systems emitting while the dragon is NOT in its fire attack (state " +
-            state + "): " + emitting + "\nNo damage is applied in this state. Something else is " +
-            "playing them: check Play On Awake, animation events, or UnityEvents.",
-            this
-        );
-    }
-
-    string EmittingEffectNames()
-    {
-        string names = "";
-
-        if (fireEffect != null && fireEffect.isEmitting)
-            names += "'" + fireEffect.name + "' (Fire Effect slot) ";
-
-        if (effects != null)
-        {
-            foreach (ParticleSystem ps in effects)
-            {
-                if (ps != null && ps != fireEffect && ps.isEmitting)
-                    names += "'" + ps.name + "' ";
-            }
-        }
-
-        return names;
-    }
-
-    // One-time startup report: which particle systems exist, and which one
-    // the Fire Effect slot actually points at.
-    void LogFireEffectReport()
-    {
-        if (!showDebug)
-            return;
-
-        bool slotIsChild =
-            fireEffect == null || System.Array.IndexOf(effects, fireEffect) >= 0;
-
-        string report =
-            "[Dragon] Diagnostics v5. Fire Effect slot: " + FireEffectStatus() +
-            (slotIsChild ? "" : " (NOT a child of the dragon)") +
-            ". Particle systems under the dragon: " + effects.Length;
-
-        foreach (ParticleSystem ps in effects)
-        {
-            report +=
-                "\n  - " + ps.name +
-                (ps == fireEffect ? " [Fire Effect slot]" : "") +
-                ": playOnAwake=" + ps.main.playOnAwake +
-                ", looping=" + ps.main.loop +
-                ", emitting=" + ps.isEmitting;
-        }
-
-        Debug.Log(report, this);
-    }
-
-    string FireEffectStatus()
-    {
-        if (fireEffect == null)
-            return "NOT ASSIGNED";
-
-        // A prefab asset from the Project window has no scene, so Play() on it shows nothing.
-        if (!fireEffect.gameObject.scene.IsValid())
-            return "'" + fireEffect.name + "' is a PREFAB ASSET (drag the copy from the Hierarchy instead)";
-
-        return "'" + fireEffect.name + "'" + (fireEffect.isEmitting ? " (emitting)" : " (stopped)");
-    }
-
-    string CurrentClipName()
-    {
-        if (animator == null)
-            return "no Animator";
-
-        AnimatorClipInfo[] clips = animator.GetCurrentAnimatorClipInfo(0);
-
-        return clips.Length > 0 && clips[0].clip != null
-            ? clips[0].clip.name
-            : "none";
     }
 
     // ---------------------------------------------------------
@@ -321,39 +202,19 @@ public class DragonBossAI : MonoBehaviour
 
     void SetState(DragonState newState)
     {
-        if (showDebug && player != null)
-        {
-            Vector3 fromPlayer = transform.position - player.position;
-            float flat = new Vector2(fromPlayer.x, fromPlayer.z).magnitude;
-
-            Debug.Log(
-                "[Dragon] " + state + " -> " + newState + ". Dragon is " +
-                flat.ToString("0") + " m from the player (flat) and " +
-                fromPlayer.y.ToString("0") + " m above, " +
-                Vector3.Distance(transform.position, targetPosition).ToString("0") +
-                " m from its current target.",
-                this
-            );
-        }
-
         state = newState;
         stateStartTime = Time.time;
 
         // Long legs (such as flying in from far away) get more time than the default.
         float legDistance = Vector3.Distance(transform.position, targetPosition);
-
-        legTimeLimit = Mathf.Max(
-            MaxLegSeconds,
-            LegTimeMargin * legDistance / Mathf.Max(flightSpeed, 1f)
-        );
+        legTimeLimit = Mathf.Max(MaxLegSeconds, LegTimeMargin * legDistance / Mathf.Max(cruiseSpeed, 1f));
     }
 
     void UpdatePatrol()
     {
-        MoveTowardsTarget(flightSpeed);
+        MoveTowardsTarget(cruiseSpeed);
 
-        bool reachedTarget =
-            Vector3.Distance(transform.position, targetPosition) < FlyThroughRadius;
+        bool reachedTarget = Vector3.Distance(transform.position, targetPosition) < FlyThroughRadius;
 
         if (reachedTarget || Time.time - legStartTime > MaxLegSeconds)
             PickNewPatrolTarget();
@@ -364,7 +225,7 @@ public class DragonBossAI : MonoBehaviour
 
     void UpdateFlank()
     {
-        MoveTowardsTarget(flightSpeed);
+        MoveTowardsTarget(cruiseSpeed);
 
         if (Arrived(FlyThroughRadius))
             BeginApproachRun();
@@ -372,7 +233,7 @@ public class DragonBossAI : MonoBehaviour
 
     void UpdateApproach()
     {
-        MoveTowardsTarget(flightSpeed);
+        MoveTowardsTarget(cruiseSpeed);
 
         if (Arrived(FlyThroughRadius))
             BeginSwoop();
@@ -380,7 +241,7 @@ public class DragonBossAI : MonoBehaviour
 
     void UpdateSwoop()
     {
-        MoveTowardsTarget(attackSpeed, true);
+        MoveTowardsTarget(swoopSpeed, true);
         AimHeadAtPlayer();
 
         if (Arrived(HoverArrivalDistance))
@@ -392,17 +253,32 @@ public class DragonBossAI : MonoBehaviour
 
     void UpdateAttack()
     {
-        Steer(attackSpeed, true);
+        Steer(swoopSpeed, true);
         FacePlayer();
         AimHeadAtPlayer();
 
         if (!breathingFire)
         {
-            // Only breathe fire once the dragon has actually stopped at its hover point.
+            // Only breathe fire once the dragon has stopped at its hover point and faces the player.
             if (AtHoverPoint() && AimAngleToPlayer() <= fireAimTolerance)
                 StartFire();
             else if (Time.time - stateStartTime > legTimeLimit)
                 BeginRetreat();
+
+            return;
+        }
+
+        // The animation starts first; the flames come out when the mouth opens.
+        if (!flamesOn)
+        {
+            windupLeft -= Time.deltaTime;
+
+            if (windupLeft <= 0f)
+            {
+                flamesOn = true;
+                SetFire(true);
+                onFireStart?.Invoke();
+            }
 
             return;
         }
@@ -417,7 +293,7 @@ public class DragonBossAI : MonoBehaviour
 
     void UpdateRetreat()
     {
-        MoveTowardsTarget(flightSpeed);
+        MoveTowardsTarget(cruiseSpeed);
 
         if (Arrived(FlyThroughRadius))
         {
@@ -428,39 +304,13 @@ public class DragonBossAI : MonoBehaviour
 
     float FlyThroughRadius
     {
-        get
-        {
-            return Mathf.Max(
-                8f,
-                1.3f * flightSpeed /
-                (Mathf.Max(turnSpeed, 1f) * Mathf.Deg2Rad)
-            );
-        }
+        get { return Mathf.Max(8f, 1.3f * cruiseSpeed / (Mathf.Max(turnRate, 1f) * Mathf.Deg2Rad)); }
     }
 
     bool Arrived(float radius)
     {
-        float distance = Vector3.Distance(transform.position, targetPosition);
-
-        if (distance < radius)
-            return true;
-
-        if (Time.time - stateStartTime > legTimeLimit)
-        {
-            if (showDebug)
-            {
-                Debug.LogWarning(
-                    "[Dragon] " + state + " timed out after " + legTimeLimit.ToString("0") +
-                    " s and moved on while still " + distance.ToString("0") +
-                    " m from its target.",
-                    this
-                );
-            }
-
-            return true;
-        }
-
-        return false;
+        return Vector3.Distance(transform.position, targetPosition) < radius ||
+               Time.time - stateStartTime > legTimeLimit;
     }
 
     // ---------------------------------------------------------
@@ -469,24 +319,15 @@ public class DragonBossAI : MonoBehaviour
 
     Vector3 ComputeFrontDirection()
     {
-        Vector3 dir = approachOrigin != null
-            ? approachOrigin.position - player.position
-            : player.forward;
-
+        Vector3 dir = approachOrigin != null ? approachOrigin.position - player.position : player.forward;
         dir.y = 0f;
-
-        return dir.sqrMagnitude < 0.01f
-            ? Vector3.forward
-            : dir.normalized;
+        return dir.sqrMagnitude < 0.01f ? Vector3.forward : dir.normalized;
     }
 
     void UpdateFrontDirection()
     {
-        if (player == null)
-            return;
-
         // Without an approach origin, the direction is locked on the first frame.
-        if (hasFrontDir && approachOrigin == null)
+        if (player == null || (hasFrontDir && approachOrigin == null))
             return;
 
         frontDir = ComputeFrontDirection();
@@ -494,27 +335,21 @@ public class DragonBossAI : MonoBehaviour
     }
 
     // How far the mouth sits ahead of the dragon's pivot. The hover point is pushed back by
-    // this much so the mouth, not the pivot, ends up swoopDistance from the player.
-    float MouthReach
+    // this much so the mouth, not the pivot, ends up hoverDistance from the player.
+    float ComputeMouthReach()
     {
-        get
-        {
-            if (fireEffect == null || !fireEffect.gameObject.scene.IsValid())
-                return 0f;
+        if (fireEffect == null)
+            return 0f;
 
-            Vector3 local = transform.InverseTransformPoint(fireEffect.transform.position);
-
-            return Mathf.Clamp(local.z * transform.lossyScale.z, 0f, MaxMouthReach);
-        }
+        Vector3 local = transform.InverseTransformPoint(fireEffect.transform.position);
+        return Mathf.Clamp(local.z * transform.lossyScale.z, 0f, MaxMouthReach);
     }
 
-    // True when the dragon is on the far side of the player from where it attacks, so a
-    // straight flight to the front would pass over the player.
+    // True when the dragon is on the far side of the player from where it attacks.
     bool IsBehindPlayer()
     {
         Vector3 offset = transform.position - player.position;
         offset.y = 0f;
-
         return Vector3.Dot(offset, frontDir) < 0f;
     }
 
@@ -525,15 +360,11 @@ public class DragonBossAI : MonoBehaviour
         offset.y = 0f;
 
         Vector3 side = Vector3.Cross(Vector3.up, frontDir);
-
         if (Vector3.Dot(offset, side) < 0f)
             side = -side;
 
-        float distance = Mathf.Max(approachDistance, swoopDistance + MouthReach);
-
-        return player.position +
-               side * distance +
-               Vector3.up * flightHeight;
+        float distance = Mathf.Max(runStartDistance, HoverFlatDistance);
+        return player.position + side * distance + Vector3.up * cruiseHeight;
     }
 
     void BeginApproach()
@@ -550,55 +381,39 @@ public class DragonBossAI : MonoBehaviour
 
     void BeginApproachRun()
     {
-        float diveRun =
-            Mathf.Max(0f, flightHeight - attackHeight) /
-            Mathf.Tan(MaxDiveAngle * Mathf.Deg2Rad);
+        float diveRun = Mathf.Max(0f, cruiseHeight - hoverHeight) / Mathf.Tan(MaxDiveAngle * Mathf.Deg2Rad);
+        float startDistance = Mathf.Max(runStartDistance, HoverFlatDistance + diveRun);
 
-        float startDistance = Mathf.Max(
-            approachDistance,
-            swoopDistance + MouthReach + diveRun
-        );
-
-        targetPosition =
-            player.position +
-            frontDir * startDistance +
-            Vector3.up * flightHeight;
-
+        targetPosition = player.position + frontDir * startDistance + Vector3.up * cruiseHeight;
         SetState(DragonState.Approach);
     }
 
-   void BeginSwoop()
-{
-    // Find the direction from the player toward the dragon.
-    Vector3 approachDirection = transform.position - player.position;
-    approachDirection.y = 0f;
-
-    if (approachDirection.sqrMagnitude < 0.01f)
-        approachDirection = -frontDir;
-
-    approachDirection.Normalize();
-
-    // Keep the dragon on its current side of the player.
-    frontDir = approachDirection;
-
-    // Set a stopping point in front of the player, away from their position.
-    targetPosition = player.position
-        + approachDirection * (swoopDistance + MouthReach)
-        + Vector3.up * attackHeight;
-
-    if (showDebug)
+    void BeginSwoop()
     {
-        Debug.Log(
-            "[Dragon] Swoop target: " + targetPosition
-            + " | Distance from player: "
-            + Vector3.Distance(targetPosition, player.position).ToString("0.0")
-            + " m",
-            this
-        );
+        // Stay on the side of the player the dragon is already on.
+        Vector3 approachDirection = transform.position - player.position;
+        approachDirection.y = 0f;
+
+        if (approachDirection.sqrMagnitude < 0.01f)
+            approachDirection = -frontDir;
+
+        frontDir = approachDirection.normalized;
+
+        targetPosition = player.position + frontDir * HoverFlatDistance + Vector3.up * hoverHeight;
+        SetState(DragonState.Swoop);
     }
 
-    SetState(DragonState.Swoop);
-}
+    // Flat distance from the player to the hover point, never inside the dragon's personal space.
+    float HoverFlatDistance
+    {
+        get
+        {
+            float flat = hoverDistance + mouthReach;
+            float minFlat = Mathf.Sqrt(Mathf.Max(0f, personalSpace * personalSpace - hoverHeight * hoverHeight));
+            return Mathf.Max(flat, minFlat);
+        }
+    }
+
     bool AtHoverPoint()
     {
         return Vector3.Distance(transform.position, targetPosition) < FireReadyDistance;
@@ -610,16 +425,9 @@ public class DragonBossAI : MonoBehaviour
 
         Vector3 away = transform.position - player.position;
         away.y = 0f;
+        away = away.sqrMagnitude < 0.01f ? frontDir : away.normalized;
 
-        away = away.sqrMagnitude < 0.01f
-            ? frontDir
-            : away.normalized;
-
-        targetPosition =
-            player.position +
-            away * retreatDistance +
-            Vector3.up * flightHeight;
-
+        targetPosition = player.position + away * Mathf.Max(retreatTo, personalSpace) + Vector3.up * cruiseHeight;
         nextAttackTime = Time.time + attackCooldown;
 
         SetState(DragonState.Retreat);
@@ -628,21 +436,15 @@ public class DragonBossAI : MonoBehaviour
     void PickNewPatrolTarget()
     {
         Vector3 center = player != null
-            ? player.position +
-              frontDir * patrolDistance +
-              Vector3.up * flightHeight
+            ? player.position + frontDir * circleDistance + Vector3.up * cruiseHeight
             : homePosition;
 
         for (int i = 0; i < 8; i++)
         {
             targetPosition = center + new Vector3(
-                Random.Range(-patrolRadius, patrolRadius),
-                0f,
-                Random.Range(-patrolRadius, patrolRadius)
-            );
+                Random.Range(-circleRadius, circleRadius), 0f, Random.Range(-circleRadius, circleRadius));
 
-            if ((targetPosition - transform.position).sqrMagnitude >
-                MinPatrolLeg * MinPatrolLeg)
+            if ((targetPosition - transform.position).sqrMagnitude > MinPatrolLeg * MinPatrolLeg)
                 break;
         }
 
@@ -660,19 +462,13 @@ public class DragonBossAI : MonoBehaviour
         if (health == null)
         {
             health = gameObject.AddComponent<Damageable>();
-            health.Configure(
-                "Dragon",
-                DragonMaxHealth,
-                true,
-                Damageable.BarPosition.TopCenter
-            );
+            health.Configure("Dragon", DragonMaxHealth, true, Damageable.BarPosition.TopCenter);
         }
 
         health.onDied.AddListener(OnDied);
     }
 
-    // Finds the health the fire should damage: the one assigned in the
-    // inspector, otherwise one on the player, otherwise a new one.
+    // The health the fire damages: the one assigned, else one on the player, else a new one.
     void EnsureTeamHealth()
     {
         if (team != null || player == null)
@@ -686,93 +482,33 @@ public class DragonBossAI : MonoBehaviour
         if (team == null)
         {
             team = player.gameObject.AddComponent<Damageable>();
-            team.Configure(
-                "Team",
-                TeamMaxHealth,
-                false,
-                Damageable.BarPosition.BottomLeft
-            );
+            team.Configure("Team", TeamMaxHealth, false, Damageable.BarPosition.BottomLeft);
         }
+
+        // Health bar, hurt flash and "YOU DIED" that show on the glasses.
+        if (team.GetComponent<PlayerHealthFx>() == null)
+            team.gameObject.AddComponent<PlayerHealthFx>();
     }
 
-    // Where the fire leaves the dragon: the effect if assigned, otherwise the dragon itself.
     Vector3 FireOrigin
     {
-        get
-        {
-            return fireEffect != null
-                ? fireEffect.transform.position
-                : transform.position;
-        }
+        get { return fireEffect != null ? fireEffect.transform.position : transform.position; }
     }
 
     void ApplyFireDamage(float deltaTime)
     {
-        EnsureTeamHealth();
-
         if (team == null)
             return;
 
         ForceFieldShield blocker = FindBlockingShield(FireOrigin, player.position);
-        fireBlocked = blocker != null;
 
-        float healthBefore = team.Health;
-
-        if (fireBlocked)
+        if (blocker != null)
             blocker.TakeDamage(shieldDamagePerSecond * deltaTime);
         else
             team.TakeDamage(fireDamagePerSecond * deltaTime);
-
-        LogDamageTick(blocker, healthBefore);
     }
 
-    // Once per second while breathing fire, says exactly where the damage went.
-    void LogDamageTick(ForceFieldShield blocker, float healthBefore)
-    {
-        if (!showDebug || Time.time < nextDamageLogTime)
-            return;
-
-        nextDamageLogTime = Time.time + 1f;
-
-        string target =
-            "'" + team.label + "' on object '" + team.gameObject.name + "'";
-
-        if (blocker != null)
-        {
-            Debug.Log(
-                "[Dragon] Fire is hitting shield '" + blocker.name +
-                "', so " + target + " takes no damage.",
-                blocker
-            );
-        }
-        else if (fireDamagePerSecond <= 0f)
-        {
-            Debug.LogWarning(
-                "[Dragon] fireDamagePerSecond is " + fireDamagePerSecond +
-                " on this component. Raise it in the Inspector.",
-                this
-            );
-        }
-        else if (Mathf.Approximately(team.Health, healthBefore))
-        {
-            Debug.LogWarning(
-                "[Dragon] Called TakeDamage on " + target +
-                " but its Health stayed at " + team.Health +
-                ". Check Damageable.TakeDamage (invulnerable flag, minimum damage, team check).",
-                team
-            );
-        }
-        else
-        {
-            Debug.Log(
-                "[Dragon] Fire hit " + target + ": Health " +
-                healthBefore.ToString("0.0") + " -> " + team.Health.ToString("0.0"),
-                team
-            );
-        }
-    }
-
-    // Returns the closest shield between the fire and the target, if any.
+    // Returns the closest raised shield between the fire and the target, if any.
     ForceFieldShield FindBlockingShield(Vector3 from, Vector3 to)
     {
         ForceFieldShield nearest = null;
@@ -783,9 +519,7 @@ public class DragonBossAI : MonoBehaviour
             ForceFieldShield shield = ForceFieldShield.All[i];
             float distance;
 
-            if (shield != null &&
-                shield.Intercepts(from, to, out distance) &&
-                distance < nearestDistance)
+            if (shield != null && shield.Intercepts(from, to, out distance) && distance < nearestDistance)
             {
                 nearest = shield;
                 nearestDistance = distance;
@@ -800,21 +534,17 @@ public class DragonBossAI : MonoBehaviour
     // ---------------------------------------------------------
 
     void OnDied()
-{
-    if (dead) return;
-
-    dead = true;
-    velocity = Vector3.zero;
-    speedNow = 0f;
-
-    if (animator != null)
     {
-        animator.CrossFadeInFixedTime(
-            deathStateName,
-            animationBlendSeconds
-        );
+        if (dead)
+            return;
+
+        dead = true;
+        StopFire();
+        velocity = Vector3.zero;
+        speedNow = 0f;
+        groundY = FindGroundY();
+        PlayState(deathStateName);
     }
-}
 
     void Fall()
     {
@@ -827,13 +557,8 @@ public class DragonBossAI : MonoBehaviour
 
     float FindGroundY()
     {
-        RaycastHit[] hits = Physics.RaycastAll(
-            transform.position,
-            Vector3.down,
-            GroundSearchRange,
-            Physics.DefaultRaycastLayers,
-            QueryTriggerInteraction.Ignore
-        );
+        RaycastHit[] hits = Physics.RaycastAll(transform.position, Vector3.down, GroundSearchRange,
+            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
 
         float bestDistance = float.MaxValue;
         float height = 0f;
@@ -854,69 +579,29 @@ public class DragonBossAI : MonoBehaviour
         if (bestDistance < float.MaxValue)
             return height;
 
-        float reference = player != null
-            ? player.position.y
-            : homePosition.y;
-
-        return reference - 1.5f;
+        return (player != null ? player.position.y : homePosition.y) - 1.5f;
     }
 
     // ---------------------------------------------------------
-    // ANIMATION
+    // ANIMATION AND FIRE
     // ---------------------------------------------------------
 
-    void PlayFlyAnimation()
+    void PlayState(string stateName)
     {
-        if (animator != null && !string.IsNullOrEmpty(flyStateName))
-        {
-            animator.CrossFadeInFixedTime(
-                flyStateName,
-                animationBlendSeconds
-            );
-        }
+        if (animator != null && !string.IsNullOrEmpty(stateName))
+            animator.CrossFadeInFixedTime(stateName, animationBlendSeconds);
     }
-
-    void PlayFireAnimation()
-    {
-        if (animator == null)
-            return;
-
-        if (!string.IsNullOrEmpty(fireStateName))
-        {
-            animator.CrossFadeInFixedTime(
-                fireStateName,
-                animationBlendSeconds
-            );
-        }
-        else
-        {
-            animator.SetTrigger(fireTriggerHash);
-        }
-    }
-
-    // ---------------------------------------------------------
-    // FIRE EFFECT
-    // ---------------------------------------------------------
 
     void StartFire()
     {
-        animator.CrossFadeInFixedTime("Fly Flame Attack", animationBlendSeconds);
         breathingFire = true;
+        flamesOn = false;
+        windupLeft = fireWindupSeconds;
+        attackTimer = fireAttackDuration;
 
-        if (showDebug)
-        {
-            Debug.Log(
-                "[Dragon] Starting fire attack. Aim angle " +
-                AimAngleToPlayer().ToString("0") + " degrees, distance " +
-                Vector3.Distance(transform.position, player.position).ToString("0") + " m.",
-                this
-            );
-        }
-
-        PlayFireAnimation();
-        SetFire(true);
-
-        onFireStart?.Invoke();
+        // Play the fire animation from its first frame.
+        if (animator != null && !string.IsNullOrEmpty(fireStateName))
+            animator.CrossFadeInFixedTime(fireStateName, animationBlendSeconds, 0, 0f);
     }
 
     void StopFire()
@@ -925,17 +610,59 @@ public class DragonBossAI : MonoBehaviour
             return;
 
         breathingFire = false;
-        fireBlocked = false;
 
-        SetFire(false);
-        PlayFlyAnimation();
+        if (flamesOn)
+        {
+            flamesOn = false;
+            SetFire(false);
+            onFireEnd?.Invoke();
+        }
 
-        onFireEnd?.Invoke();
+        // Go back to flying. Without this the dragon stays in its fire animation.
+        if (!dead)
+            PlayState(flyStateName);
+    }
+
+    void CheckStateExists(string stateName)
+    {
+        if (!string.IsNullOrEmpty(stateName) && !animator.HasState(0, Animator.StringToHash(stateName)))
+            Debug.LogWarning("[Dragon] The Animator has no state called '" + stateName + "'. Check the state names on DragonBossAI.", this);
+    }
+
+    // Scales the dragon so its wingspan (measured from its meshes) matches the Wingspan setting.
+    void ApplyWingspan()
+    {
+        if (wingspan <= 0f)
+            return;
+
+        Bounds bounds = new Bounds();
+        bool found = false;
+
+        foreach (Renderer r in GetComponentsInChildren<Renderer>())
+        {
+            if (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer))
+                continue;
+
+            if (found)
+                bounds.Encapsulate(r.bounds);
+            else
+                bounds = r.bounds;
+
+            found = true;
+        }
+
+        float current = Mathf.Max(bounds.size.x, bounds.size.z);
+
+        if (!found || current < 0.01f)
+            return;
+
+        transform.localScale *= wingspan / current;
+        Debug.Log("[Dragon] Scaled from a " + current.ToString("0") + " m to a " + wingspan.ToString("0") + " m wingspan.", this);
     }
 
     void SetFire(bool on)
     {
-        if (fireEffect == null)
+        if (fireEffect == null || !fireEffect.gameObject.activeInHierarchy)
             return;
 
         if (on)
@@ -952,10 +679,7 @@ public class DragonBossAI : MonoBehaviour
     {
         Steer(speed, arrive);
 
-        Vector3 direction = velocity.sqrMagnitude > 1f
-            ? velocity
-            : targetPosition - transform.position;
-
+        Vector3 direction = velocity.sqrMagnitude > 1f ? velocity : targetPosition - transform.position;
         TurnTowards(direction);
     }
 
@@ -969,11 +693,7 @@ public class DragonBossAI : MonoBehaviour
         if (distance > StopDistance)
             SteerHeadingAndPitch(toTarget);
 
-        speedNow = Mathf.MoveTowards(
-            speedNow,
-            desiredSpeed,
-            acceleration * Time.deltaTime
-        );
+        speedNow = Mathf.MoveTowards(speedNow, desiredSpeed, acceleration * Time.deltaTime);
 
         float yaw = heading * Mathf.Deg2Rad;
         float tilt = pitch * Mathf.Deg2Rad;
@@ -981,12 +701,11 @@ public class DragonBossAI : MonoBehaviour
         velocity = new Vector3(
             Mathf.Sin(yaw) * Mathf.Cos(tilt),
             Mathf.Sin(tilt),
-            Mathf.Cos(yaw) * Mathf.Cos(tilt)
-        ) * speedNow;
+            Mathf.Cos(yaw) * Mathf.Cos(tilt)) * speedNow;
 
         Vector3 movement = velocity * Time.deltaTime;
 
-        // Prevent the dragon from stepping past its hover point.
+        // Don't step past the hover point.
         if (arrive && distance > 0f && movement.magnitude >= distance)
         {
             transform.position = targetPosition;
@@ -996,6 +715,23 @@ public class DragonBossAI : MonoBehaviour
         }
 
         transform.position += movement;
+        KeepOutOfPersonalSpace();
+    }
+
+    // Hard limit: whatever the route says, never let the dragon's centre inside personalSpace.
+    void KeepOutOfPersonalSpace()
+    {
+        if (player == null || personalSpace <= 0f)
+            return;
+
+        Vector3 fromPlayer = transform.position - player.position;
+        float distance = fromPlayer.magnitude;
+
+        if (distance >= personalSpace)
+            return;
+
+        Vector3 outward = distance > 0.01f ? fromPlayer / distance : (frontDir + Vector3.up).normalized;
+        transform.position = player.position + outward * personalSpace;
     }
 
     // Slows the dragon down as it nears a hover point.
@@ -1004,12 +740,8 @@ public class DragonBossAI : MonoBehaviour
         if (distance < StopDistance)
             return 0f;
 
-        float brakeSpeed = Mathf.Sqrt(
-            2f * acceleration * ArriveBrakeFactor * distance
-        );
-
-        float turnLimitedSpeed =
-            ArriveTurnFactor * turnSpeed * Mathf.Deg2Rad * distance;
+        float brakeSpeed = Mathf.Sqrt(2f * acceleration * ArriveBrakeFactor * distance);
+        float turnLimitedSpeed = ArriveTurnFactor * turnRate * Mathf.Deg2Rad * distance;
 
         return Mathf.Min(maxSpeed, Mathf.Min(brakeSpeed, turnLimitedSpeed));
     }
@@ -1020,27 +752,12 @@ public class DragonBossAI : MonoBehaviour
 
         if (flatDistance > MinHeadingDistance)
         {
-            float desiredHeading =
-                Mathf.Atan2(toTarget.x, toTarget.z) * Mathf.Rad2Deg;
-
-            heading = Mathf.MoveTowardsAngle(
-                heading,
-                desiredHeading,
-                turnSpeed * Time.deltaTime
-            );
+            float desiredHeading = Mathf.Atan2(toTarget.x, toTarget.z) * Mathf.Rad2Deg;
+            heading = Mathf.MoveTowardsAngle(heading, desiredHeading, turnRate * Time.deltaTime);
         }
 
-        float desiredPitch = Mathf.Clamp(
-            Mathf.Atan2(toTarget.y, flatDistance) * Mathf.Rad2Deg,
-            -MaxPitch,
-            MaxPitch
-        );
-
-        pitch = Mathf.MoveTowards(
-            pitch,
-            desiredPitch,
-            turnSpeed * PitchTurnFactor * Time.deltaTime
-        );
+        float desiredPitch = Mathf.Clamp(Mathf.Atan2(toTarget.y, flatDistance) * Mathf.Rad2Deg, -MaxPitch, MaxPitch);
+        pitch = Mathf.MoveTowards(pitch, desiredPitch, turnRate * PitchTurnFactor * Time.deltaTime);
     }
 
     // ---------------------------------------------------------
@@ -1049,7 +766,7 @@ public class DragonBossAI : MonoBehaviour
 
     void AimHeadAtPlayer()
     {
-        if (headAim == null || player == null)
+        if (headAim == null)
             return;
 
         Vector3 direction = player.position - headAim.position;
@@ -1057,22 +774,12 @@ public class DragonBossAI : MonoBehaviour
         if (direction.sqrMagnitude < 0.001f)
             return;
 
-        Quaternion targetRotation =
-            Quaternion.LookRotation(direction.normalized, Vector3.up) *
-            Quaternion.Euler(headAimOffset);
-
-        headAim.rotation = Quaternion.RotateTowards(
-            headAim.rotation,
-            targetRotation,
-            headAimSpeed * Time.deltaTime
-        );
+        Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up) * Quaternion.Euler(headAimOffset);
+        headAim.rotation = Quaternion.RotateTowards(headAim.rotation, targetRotation, headAimSpeed * Time.deltaTime);
     }
 
     void FacePlayer()
     {
-        if (player == null)
-            return;
-
         TurnTowards(player.position - transform.position);
     }
 
@@ -1082,185 +789,31 @@ public class DragonBossAI : MonoBehaviour
             return;
 
         transform.rotation = Quaternion.RotateTowards(
-            transform.rotation,
-            Quaternion.LookRotation(direction),
-            turnSpeed * Time.deltaTime
-        );
+            transform.rotation, Quaternion.LookRotation(direction), turnRate * Time.deltaTime);
     }
 
     float AimAngleToPlayer()
     {
-        return Vector3.Angle(
-            transform.forward,
-            player.position - transform.position
-        );
+        return Vector3.Angle(transform.forward, player.position - transform.position);
     }
 
-    // ---------------------------------------------------------
-    // DEBUG
-    // ---------------------------------------------------------
-
-    void LogSetupProblems()
+#if UNITY_EDITOR
+    // Scene view only: where the dragon hovers to breathe fire (red) and its patrol area (green).
+    void OnDrawGizmosSelected()
     {
-        if (!showDebug || player == null)
-            return;
-
-        Debug.Log(
-            "[Dragon] Player = '" + player.name +
-            "' at " + player.position +
-            ", dragon starts at " + transform.position +
-            ", dragon scale " + transform.lossyScale +
-            ", dragon parent = " +
-            (transform.parent != null ? transform.parent.name : "none") +
-            "\n[Dragon] flightHeight " + flightHeight +
-            ", patrolDistance " + patrolDistance +
-            ", approachDistance " + approachDistance +
-            ", swoopDistance " + swoopDistance +
-            ", attackHeight " + attackHeight +
-            ", turnSpeed " + turnSpeed,
-            this
-        );
-
-        if (player == transform || player.IsChildOf(transform))
-        {
-            Debug.LogWarning(
-                "[Dragon] Player is the dragon itself or its child. Assign the actual player.",
-                this
-            );
-        }
-
-        if (transform.IsChildOf(player))
-        {
-            Debug.LogWarning("[Dragon] Unparent the dragon from the Player object.", this);
-        }
-        else if (transform.parent != null)
-        {
-            Debug.LogWarning(
-                "[Dragon] Dragon has a parent. If that parent moves, the dragon may move too.",
-                this
-            );
-        }
-
-        Vector3 scale = transform.lossyScale;
-        float biggestScale = Mathf.Max(scale.x, Mathf.Max(scale.y, scale.z));
-
-        if (biggestScale > 4f)
-        {
-            Debug.LogWarning(
-                "[Dragon] Dragon scale is " + biggestScale.ToString("0.#") +
-                "x. Its apparent distance may be misleading.",
-                this
-            );
-        }
-
-        Camera cam = Camera.main;
-
-        if (cam != null)
-        {
-            float gap = Vector3.Distance(cam.transform.position, player.position);
-
-            if (gap > 3f)
-            {
-                Debug.LogWarning(
-                    "[Dragon] Player target is " + gap.ToString("0.#") +
-                    " m from the main camera. Check the assigned target.",
-                    this
-                );
-            }
-        }
-    }
-
-    void OnGUI()
-    {
-        if (!showDebug || !Application.isPlaying)
-            return;
-
-        if (debugStyle == null)
-        {
-            debugStyle = new GUIStyle(GUI.skin.label);
-            debugStyle.fontSize = 20;
-            debugStyle.normal.textColor = Color.yellow;
-        }
-
-        string debugText =
-            "Dragon: " + state +
-            (breathingFire ? " (fire)" : "") +
-            "\nspeed " + speedNow.ToString("0.0") + " m/s";
-
-        if (player != null)
-        {
-            Vector3 toPlayer = player.position - transform.position;
-            float flat = new Vector2(toPlayer.x, toPlayer.z).magnitude;
-
-            debugText +=
-                "\n" + flat.ToString("0") + " m away, " +
-                (-toPlayer.y).ToString("0") + " m above the player" +
-                "\ntarget " +
-                Vector3.Distance(transform.position, targetPosition).ToString("0") +
-                " m away";
-        }
-        else
-        {
-            debugText += "\nno Player assigned";
-        }
-
-        if (team != null)
-        {
-            debugText +=
-                "\n" + team.label + " HP " + team.Health.ToString("0") +
-                (fireBlocked ? " (fire blocked by shield)" : "");
-        }
-
-        debugText +=
-            "\nanimation: " + CurrentClipName() +
-            "\nfire FX: " + FireEffectStatus() +
-            "\nshields in scene: " + ForceFieldShield.All.Count;
-
-        if (player != null)
-            debugText += "\naim angle: " + AimAngleToPlayer().ToString("0") + " deg";
-
-        GUI.Label(new Rect(20, 20, 1100, 400), debugText, debugStyle);
-    }
-
-    void OnDrawGizmos()
-    {
-        if (!showDebug || player == null)
+        if (player == null)
             return;
 
         Vector3 front = hasFrontDir ? frontDir : ComputeFrontDirection();
 
-        Vector3 hover =
-            player.position +
-            front * (swoopDistance + MouthReach) +
-            Vector3.up * attackHeight;
-
-        Vector3 patrol =
-            player.position +
-            front * patrolDistance +
-            Vector3.up * flightHeight;
-
-        Gizmos.color = Color.white;
-        Gizmos.DrawWireSphere(player.position, 1f);
-
         Gizmos.color = Color.red;
-        Gizmos.DrawWireSphere(hover, 2f);
-        Gizmos.DrawLine(player.position, hover);
+        Gizmos.DrawWireSphere(player.position + front * hoverDistance + Vector3.up * hoverHeight, 2f);
+
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawWireSphere(player.position, Mathf.Max(minDistanceFromPlayer, wingspan * 0.5f + 15f));
 
         Gizmos.color = Color.green;
-        Gizmos.DrawWireSphere(patrol, patrolRadius);
-
-        if (Application.isPlaying)
-        {
-            Gizmos.color = Color.yellow;
-            Gizmos.DrawLine(transform.position, targetPosition);
-            Gizmos.DrawWireSphere(targetPosition, 1.5f);
-
-            // The line damage is checked along: cyan = reaches the player, magenta = blocked by a shield.
-            if (breathingFire)
-            {
-                Gizmos.color = fireBlocked ? Color.magenta : Color.cyan;
-                Gizmos.DrawLine(FireOrigin, player.position);
-            }
-        }
+        Gizmos.DrawWireSphere(player.position + front * circleDistance + Vector3.up * cruiseHeight, circleRadius);
     }
+#endif
 }
